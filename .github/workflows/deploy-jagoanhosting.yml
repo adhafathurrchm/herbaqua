@@ -12,14 +12,267 @@ concurrency:
 
 jobs:
   deploy:
-    name: Sync Laravel App via FTP/FTPS
+    name: Deploy Laravel App to Main Domain
     runs-on: ubuntu-latest
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Deploy changed files to Jagoan Hosting
+      - name: Setup PHP 8.3 & Composer
+        uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.3'
+          tools: composer:v2
+
+      - name: Install production vendor dependencies
+        run: composer install --no-dev --optimize-autoloader --no-interaction --prefer-dist
+
+      - name: Install lftp
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq lftp
+
+      - name: Prepare main domain (/public_html) backup, assets, and .env via FTP
+        id: ftp_prep
+        env:
+          FTP_SERVER: ${{ secrets.FTP_SERVER }}
+          FTP_USERNAME: ${{ secrets.FTP_USERNAME }}
+          FTP_PASSWORD: ${{ secrets.FTP_PASSWORD }}
+        run: |
+          python3 - <<'PY'
+          import ftplib
+          import io
+          import os
+          import re
+          import secrets
+          import base64
+
+          host = os.environ["FTP_SERVER"].strip()
+          user = os.environ["FTP_USERNAME"]
+          pwd = os.environ["FTP_PASSWORD"]
+
+          ftp = ftplib.FTP(timeout=60)
+          ftp.connect(host, 21)
+          ftp.login(user, pwd)
+          ftp.set_pasv(True)
+
+          def exists_file(path):
+              try:
+                  return ftp.size(path) is not None
+              except Exception:
+                  return False
+
+          def exists_dir(path):
+              cur = ftp.pwd()
+              try:
+                  ftp.cwd(path)
+                  ftp.cwd(cur)
+                  return True
+              except Exception:
+                  return False
+
+          def ensure_dir(path):
+              parts = [p for p in path.split("/") if p]
+              cur = ""
+              for p in parts:
+                  cur += "/" + p
+                  if not exists_dir(cur):
+                      try:
+                          ftp.mkd(cur)
+                      except Exception:
+                          pass
+
+          def read_remote_text(path):
+              buf = io.BytesIO()
+              ftp.retrbinary(f"RETR {path}", buf.write)
+              return buf.getvalue().decode("utf-8", errors="replace")
+
+          def write_remote_text(path, text):
+              bio = io.BytesIO(text.encode("utf-8"))
+              ftp.storbinary(f"STOR {path}", bio)
+
+          def list_names(path):
+              try:
+                  entries = []
+                  ftp.cwd(path)
+                  names = ftp.nlst()
+                  ftp.cwd("/")
+                  for n in names:
+                      b = os.path.basename(n.rstrip("/"))
+                      if b not in (".", "..", ""):
+                          entries.append(b)
+                  return entries
+              except Exception:
+                  return []
+
+          base_dir = "/public_html"
+          ensure_dir(base_dir)
+
+          # Ensure writable Laravel runtime dirs exist
+          for rel in [
+              "storage",
+              "storage/framework",
+              "storage/framework/cache",
+              "storage/framework/cache/data",
+              "storage/framework/sessions",
+              "storage/framework/views",
+              "storage/logs",
+              "bootstrap",
+              "bootstrap/cache",
+              "public",
+              "public/aquadmin",
+              "public/uploads",
+              "public/uploads/herbaquatic",
+          ]:
+              full = f"{base_dir}/{rel}"
+              ensure_dir(full)
+              try:
+                  ftp.sendcmd(f"SITE CHMOD 755 {full}")
+              except Exception:
+                  pass
+
+          # Non-destructive backup of legacy files on first deploy
+          ensure_dir(f"{base_dir}/_backup_lama")
+          has_artisan = exists_file(f"{base_dir}/artisan")
+          keep_entries = {
+              ".well-known",
+              "cgi-bin",
+              "_backup_lama",
+              ".user.ini",
+              ".env",
+              "vendor",
+              "public",
+              "storage",
+              "bootstrap",
+              "app",
+              "config",
+              "database",
+              "resources",
+              "routes",
+              "artisan",
+              "composer.json",
+              "composer.lock",
+          }
+
+          if not has_artisan:
+              for entry in list_names(base_dir):
+                  if entry in keep_entries:
+                      continue
+                  src = f"{base_dir}/{entry}"
+                  dst = f"{base_dir}/_backup_lama/{entry}"
+                  if not exists_dir(dst) and not exists_file(dst):
+                      try:
+                          ftp.rename(src, dst)
+                          print(f"Backed up {src} -> {dst}")
+                      except Exception as e:
+                          print(f"Skip move {src}: {e}")
+          elif exists_file(f"{base_dir}/index.php"):
+              dst = f"{base_dir}/_backup_lama/index.php"
+              try:
+                  if exists_file(dst):
+                      ftp.delete(f"{base_dir}/index.php")
+                  else:
+                      ftp.rename(f"{base_dir}/index.php", dst)
+                  print("Removed/backed up legacy root index.php")
+              except Exception as e:
+                  print(f"Note on legacy index.php: {e}")
+
+          # Preserve legacy media folders (foto, dna, senyawa) without copying legacy PHP scripts
+          for asset_dir in ["foto", "dna", "senyawa"]:
+              src_asset = f"{base_dir}/_backup_lama/aquadmin/{asset_dir}"
+              dst_asset = f"{base_dir}/public/aquadmin/{asset_dir}"
+              if exists_dir(src_asset) and not exists_dir(dst_asset):
+                  try:
+                      ftp.rename(src_asset, dst_asset)
+                      print(f"Moved legacy assets {src_asset} -> {dst_asset}")
+                  except Exception as e:
+                      print(f"Could not move {src_asset}: {e}")
+
+          # Provision /public_html/.env in memory
+          env_candidates = [
+              f"{base_dir}/.env",
+              "/herbaquatic-laravel/.env",
+              "/herbaquatic-laravel/laravel-herb/.env",
+              "/preview.herbaquatic.id/.env",
+              "/bucephalandra.herbaquatic.id/.env",
+          ]
+          source_env = None
+          for cand in env_candidates:
+              if exists_file(cand):
+                  try:
+                      source_env = read_remote_text(cand)
+                      print(f"Found existing .env template at {cand}")
+                      break
+                  except Exception:
+                      pass
+
+          def set_env_kv(text, key, val):
+              pattern = re.compile(rf"(?m)^{re.escape(key)}=.*$")
+              if pattern.search(text):
+                  return pattern.sub(f"{key}={val}", text, count=1)
+              if not text.endswith("\n"):
+                  text += "\n"
+              return text + f"{key}={val}\n"
+
+          if source_env is not None:
+              env_text = source_env
+              env_text = set_env_kv(env_text, "APP_ENV", "production")
+              env_text = set_env_kv(env_text, "APP_DEBUG", "false")
+              env_text = set_env_kv(env_text, "APP_URL", "https://herbaquatic.id")
+              if re.search(r"(?m)^APP_KEY=\s*$", env_text) or not re.search(r"(?m)^APP_KEY=", env_text):
+                  app_key = "base64:" + base64.b64encode(secrets.token_bytes(32)).decode("ascii")
+                  env_text = set_env_kv(env_text, "APP_KEY", app_key)
+          else:
+              with open(".env.example", "r", encoding="utf-8") as f:
+                  env_text = f.read()
+
+              db_host, db_user, db_pass, db_name = "127.0.0.1", "root", "", "herbaqua_kkp"
+              for fpath in [
+                  f"{base_dir}/_backup_lama/aquadmin/assets/fungsi.php",
+                  f"{base_dir}/aquadmin/assets/fungsi.php",
+              ]:
+                  if exists_file(fpath):
+                      try:
+                          fungsi_src = read_remote_text(fpath)
+                          m = re.search(
+                              r'mysqli_connect\s*\(\s*["\']([^"\']*)["\']\s*,\s*["\']([^"\']*)["\']\s*,\s*["\']([^"\']*)["\']\s*,\s*["\']([^"\']*)["\']',
+                              fungsi_src,
+                          )
+                          if m:
+                              db_host, db_user, db_pass, db_name = m.group(1), m.group(2), m.group(3), m.group(4)
+                              print(f"Extracted DB config from {fpath}")
+                              break
+                      except Exception:
+                          pass
+
+              app_key = "base64:" + base64.b64encode(secrets.token_bytes(32)).decode("ascii")
+              env_text = set_env_kv(env_text, "APP_NAME", '"Herbaquatic Indonesia"')
+              env_text = set_env_kv(env_text, "APP_ENV", "production")
+              env_text = set_env_kv(env_text, "APP_KEY", app_key)
+              env_text = set_env_kv(env_text, "APP_DEBUG", "false")
+              env_text = set_env_kv(env_text, "APP_URL", "https://herbaquatic.id")
+              env_text = set_env_kv(env_text, "DB_CONNECTION", "mysql")
+              env_text = set_env_kv(env_text, "DB_HOST", db_host)
+              env_text = set_env_kv(env_text, "DB_PORT", "3306")
+              env_text = set_env_kv(env_text, "DB_DATABASE", db_name)
+              env_text = set_env_kv(env_text, "DB_USERNAME", db_user)
+              env_text = set_env_kv(env_text, "DB_PASSWORD", f'"{db_pass}"' if any(c in db_pass for c in " #\"'") else db_pass)
+              env_text = set_env_kv(env_text, "SESSION_DRIVER", "file")
+              env_text = set_env_kv(env_text, "CACHE_STORE", "file")
+
+          write_remote_text(f"{base_dir}/.env", env_text)
+          print("Provisioned /public_html/.env successfully.")
+
+          need_vendor = "false" if exists_file(f"{base_dir}/vendor/autoload.php") else "true"
+          print(f"need_vendor={need_vendor}")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as gh_out:
+              gh_out.write(f"need_vendor={need_vendor}\n")
+
+          ftp.quit()
+          PY
+
+      - name: Sync Laravel App to /public_html/
         uses: SamKirkland/FTP-Deploy-Action@v4.3.5
         with:
           server: ${{ secrets.FTP_SERVER }}
@@ -29,7 +282,7 @@ jobs:
           port: 21
           timeout: 60000
           log-level: standard
-          server-dir: ${{ secrets.FTP_SERVER_DIR }}
+          server-dir: /public_html/
           local-dir: ./
           dangerous-clean-slate: false
           exclude: |
@@ -47,3 +300,59 @@ jobs:
             tests/**
             phpunit.xml
             README.md
+
+      - name: Sync vendor/ to /public_html/vendor via lftp
+        if: steps.ftp_prep.outputs.need_vendor == 'true'
+        env:
+          FTP_SERVER: ${{ secrets.FTP_SERVER }}
+          FTP_USERNAME: ${{ secrets.FTP_USERNAME }}
+          FTP_PASSWORD: ${{ secrets.FTP_PASSWORD }}
+        run: |
+          python3 - <<'PY'
+          import os
+          import subprocess
+          import tempfile
+
+          host = os.environ["FTP_SERVER"].strip()
+          user = os.environ["FTP_USERNAME"]
+          pwd = os.environ["FTP_PASSWORD"]
+
+          def lftp_quote(s):
+              return '"' + s.replace('\\', '\\\\').replace('"', '\\"') + '"'
+
+          script = "\n".join([
+              "set ftp:ssl-allow no",
+              "set net:timeout 60",
+              "set net:max-retries 3",
+              f"open -u {lftp_quote(user)},{lftp_quote(pwd)} {lftp_quote(host)}",
+              "mkdir -p -f /public_html/vendor",
+              "mirror -R --parallel=5 --only-newer vendor /public_html/vendor",
+              "bye",
+              "",
+          ])
+
+          fd, path = tempfile.mkstemp(prefix="lftp_", suffix=".txt")
+          try:
+              with os.fdopen(fd, "w", encoding="utf-8") as f:
+                  f.write(script)
+              os.chmod(path, 0o600)
+              subprocess.run(["lftp", "-f", path], check=True)
+          finally:
+              if os.path.exists(path):
+                  os.remove(path)
+          PY
+
+      - name: Verify live main domain endpoints
+        run: |
+          sleep 3
+          for check in \
+            "https://herbaquatic.id/|Herbaquatic Indonesia" \
+            "https://herbaquatic.id/database|Database Tumbuhan Akuatik" \
+            "https://herbaquatic.id/aquadmin/masuk|Masuk ke Dashboard"; do
+            url="${check%%|*}"
+            expected="${check##*|}"
+            code=$(curl -sS -L -o /tmp/page.html -w "%{http_code}" "$url")
+            echo "$url -> HTTP $code"
+            test "$code" = "200"
+            grep -q "$expected" /tmp/page.html
+          done

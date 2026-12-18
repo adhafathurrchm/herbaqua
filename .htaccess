@@ -5,7 +5,8 @@
     RewriteRule ^(\.env|\.git|composer\.(json|lock)|artisan|phpunit\.xml|package\.json|vite\.config\.js) - [F,L,NC]
     RewriteRule ^(app|bootstrap|config|database|resources|routes|storage|tests|vendor)(/|$) - [F,L,NC]
 
-    # Forward all other requests to public/
+    # Forward root and all other requests to public/
+    RewriteRule ^$ public/index.php [L]
     RewriteCond %{REQUEST_URI} !^/public/
     RewriteRule ^(.*)$ public/$1 [L]
 </IfModule>
