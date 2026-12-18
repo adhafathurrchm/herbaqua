@@ -1,8 +1,13 @@
+<IfModule mod_dir.c>
+    DirectorySlash Off
+</IfModule>
+
 <IfModule mod_rewrite.c>
     RewriteEngine On
+    RewriteBase /
 
     # Block direct access to sensitive files and Laravel internal directories
-    RewriteRule ^(\.env|\.git|_deploy_release\.zip|composer\.(json|lock)|artisan|phpunit\.xml|package\.json|vite\.config\.js) - [F,L,NC]
+    RewriteRule ^(\.env|\.git|_deploy_release\.zip|_deploy_vendor\.zip|\.ftp-deploy-sync-state\.json|composer\.(json|lock)|artisan|phpunit\.xml|package\.json|vite\.config\.js) - [F,L,NC]
     RewriteRule ^(app|bootstrap|config|resources|routes|storage|tests|vendor)(/|$) - [F,L,NC]
     RewriteRule ^database/(factories|migrations|seeders|\.gitignore) - [F,L,NC]
 

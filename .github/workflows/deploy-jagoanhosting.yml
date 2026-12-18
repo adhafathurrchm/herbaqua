@@ -28,61 +28,69 @@ jobs:
       - name: Install production vendor dependencies
         run: composer install --no-dev --optimize-autoloader --no-interaction --prefer-dist
 
-      - name: Build release.zip archive
+      - name: Sync Laravel app files to /public_html via FTP
+        uses: SamKirkland/FTP-Deploy-Action@v4.3.5
+        with:
+          server: ${{ secrets.FTP_SERVER }}
+          username: ${{ secrets.FTP_USERNAME }}
+          password: ${{ secrets.FTP_PASSWORD }}
+          protocol: ftp
+          port: 21
+          timeout: 60000
+          log-level: standard
+          server-dir: /public_html/
+          local-dir: ./
+          dangerous-clean-slate: false
+          exclude: |
+            **/.git*
+            **/.git*/**
+            **/.github/**
+            .env
+            .env.*
+            node_modules/**
+            vendor/**
+            storage/logs/**
+            storage/framework/cache/**
+            storage/framework/sessions/**
+            storage/framework/views/**
+            bootstrap/cache/*.php
+            public/aquadmin/**
+            public/uploads/herbaquatic/foto/**
+            public/uploads/herbaquatic/gulma/**
+            public/uploads/herbaquatic/senyawa/**
+            public/uploads/herbaquatic/dna/**
+            public/uploads/herbaquatic/videos/**
+            tests/**
+            phpunit.xml
+            README.md
+
+      - name: Build vendor.zip archive
         run: |
           python3 - <<'PY'
           import os
           import zipfile
 
-          include_dirs = ["app", "bootstrap", "config", "database", "public", "resources", "routes", "storage", "vendor"]
-          include_files = [".htaccess", "artisan", "composer.json", "composer.lock"]
-
-          skip_prefixes = (
-              "storage/logs/",
-              "storage/framework/cache/",
-              "storage/framework/sessions/",
-              "storage/framework/views/",
-              "bootstrap/cache/",
-              "public/aquadmin/",
-          )
-
           count = 0
-          with zipfile.ZipFile("release.zip", "w", zipfile.ZIP_DEFLATED) as zf:
-              for fname in include_files:
-                  if os.path.isfile(fname):
-                      info = zipfile.ZipInfo(fname)
+          with zipfile.ZipFile("vendor.zip", "w", zipfile.ZIP_DEFLATED) as zf:
+              for root, dirs, files in os.walk("vendor"):
+                  rel_root = root.replace("\\", "/").rstrip("/") + "/"
+                  d_info = zipfile.ZipInfo(rel_root)
+                  d_info.create_system = 3
+                  d_info.external_attr = (0o040755 << 16) | 0x10
+                  zf.writestr(d_info, b"")
+                  for f in files:
+                      full = os.path.join(root, f)
+                      arc = full.replace("\\", "/")
+                      info = zipfile.ZipInfo(arc)
                       info.create_system = 3
                       info.external_attr = 0o100644 << 16
-                      with open(fname, "rb") as fh:
+                      with open(full, "rb") as fh:
                           zf.writestr(info, fh.read(), zipfile.ZIP_DEFLATED)
                       count += 1
-              for dname in include_dirs:
-                  if not os.path.isdir(dname):
-                      continue
-                  for root, dirs, files in os.walk(dname):
-                      rel_root = root.replace("\\", "/").rstrip("/") + "/"
-                      if any(rel_root.startswith(p) for p in skip_prefixes):
-                          continue
-                      d_arc = rel_root
-                      d_info = zipfile.ZipInfo(d_arc)
-                      d_info.create_system = 3
-                      d_info.external_attr = (0o040755 << 16) | 0x10
-                      zf.writestr(d_info, b"")
-                      for f in files:
-                          full = os.path.join(root, f)
-                          arc = full.replace("\\", "/")
-                          if any(arc.startswith(p) for p in skip_prefixes):
-                              continue
-                          info = zipfile.ZipInfo(arc)
-                          info.create_system = 3
-                          info.external_attr = 0o100644 << 16
-                          with open(full, "rb") as fh:
-                              zf.writestr(info, fh.read(), zipfile.ZIP_DEFLATED)
-                          count += 1
-          print(f"Created release.zip with {count} files ({os.path.getsize('release.zip')} bytes)")
+          print(f"Created vendor.zip with {count} files ({os.path.getsize('vendor.zip')} bytes)")
           PY
 
-      - name: Deploy release.zip to /public_html via FTP + HTTPS extractor
+      - name: Provision .env, legacy assets, and extract vendor.zip
         env:
           FTP_SERVER: ${{ secrets.FTP_SERVER }}
           FTP_USERNAME: ${{ secrets.FTP_USERNAME }}
@@ -91,28 +99,43 @@ jobs:
           python3 - <<'PY'
           import base64
           import ftplib
+          import hashlib
           import io
           import os
           import re
           import secrets
+          import textwrap
+          import time
+          import urllib.error
           import urllib.request
 
           host = os.environ["FTP_SERVER"].strip()
           user = os.environ["FTP_USERNAME"]
           pwd = os.environ["FTP_PASSWORD"]
 
-          ftp = ftplib.FTP(timeout=60)
-          ftp.connect(host, 21)
-          ftp.login(user, pwd)
-          ftp.set_pasv(True)
+          def connect_ftp(timeout=180):
+              last_err = None
+              for attempt in range(1, 4):
+                  try:
+                      client = ftplib.FTP(timeout=timeout)
+                      client.connect(host, 21)
+                      client.login(user, pwd)
+                      client.set_pasv(True)
+                      return client
+                  except Exception as exc:
+                      last_err = exc
+                      print(f"FTP connect attempt {attempt}/3 failed: {exc}")
+                      if attempt < 3:
+                          time.sleep(5)
+              raise RuntimeError(f"Unable to connect via FTP after 3 attempts: {last_err}")
 
-          def exists_file(path):
+          def exists_file(ftp, path):
               try:
                   return ftp.size(path) is not None
               except Exception:
                   return False
 
-          def exists_dir(path):
+          def exists_dir(ftp, path):
               cur = ftp.pwd()
               try:
                   ftp.cwd(path)
@@ -121,27 +144,27 @@ jobs:
               except Exception:
                   return False
 
-          def ensure_dir(path):
+          def ensure_dir(ftp, path):
               parts = [p for p in path.split("/") if p]
               cur = ""
               for p in parts:
                   cur += "/" + p
-                  if not exists_dir(cur):
+                  if not exists_dir(ftp, cur):
                       try:
                           ftp.mkd(cur)
                       except Exception:
                           pass
 
-          def read_remote_text(path):
+          def read_remote_text(ftp, path):
               buf = io.BytesIO()
               ftp.retrbinary(f"RETR {path}", buf.write)
               return buf.getvalue().decode("utf-8", errors="replace")
 
-          def write_remote_text(path, text):
+          def write_remote_text(ftp, path, text):
               bio = io.BytesIO(text.encode("utf-8"))
               ftp.storbinary(f"STOR {path}", bio)
 
-          def list_names(path):
+          def list_names(ftp, path):
               try:
                   cur = ftp.pwd()
                   ftp.cwd(path)
@@ -157,302 +180,330 @@ jobs:
                   return []
 
           base_dir = "/public_html"
-          ensure_dir(base_dir)
+          ftp = connect_ftp(timeout=180)
+          need_vendor_extract = True
+          uploaded_temp_files = False
+          remote_zip = f"{base_dir}/_deploy_vendor.zip"
+          suffix = secrets.token_hex(8)
+          token = secrets.token_hex(24)
+          remote_php = f"{base_dir}/public/_deploy_vendor_{suffix}.php"
 
-          for rel in [
-              "storage",
-              "storage/framework",
-              "storage/framework/cache",
-              "storage/framework/cache/data",
-              "storage/framework/sessions",
-              "storage/framework/views",
-              "storage/logs",
-              "bootstrap",
-              "bootstrap/cache",
-              "public",
-              "public/aquadmin",
-              "public/uploads",
-              "public/uploads/herbaquatic",
-              "public/uploads/herbaquatic/foto",
-              "public/uploads/herbaquatic/gulma",
-              "public/uploads/herbaquatic/senyawa",
-              "public/uploads/herbaquatic/dna",
-              "public/uploads/herbaquatic/videos",
-          ]:
-              full = f"{base_dir}/{rel}"
-              ensure_dir(full)
-              try:
-                  ftp.sendcmd(f"SITE CHMOD 755 {full}")
-              except Exception:
-                  pass
+          try:
+              ensure_dir(ftp, base_dir)
+              for rel in [
+                  "storage",
+                  "storage/framework",
+                  "storage/framework/cache",
+                  "storage/framework/cache/data",
+                  "storage/framework/sessions",
+                  "storage/framework/views",
+                  "storage/logs",
+                  "bootstrap",
+                  "bootstrap/cache",
+                  "public",
+                  "public/aquadmin",
+                  "public/uploads",
+                  "public/uploads/herbaquatic",
+                  "public/uploads/herbaquatic/foto",
+                  "public/uploads/herbaquatic/gulma",
+                  "public/uploads/herbaquatic/senyawa",
+                  "public/uploads/herbaquatic/dna",
+                  "public/uploads/herbaquatic/videos",
+              ]:
+                  full = f"{base_dir}/{rel}"
+                  ensure_dir(ftp, full)
+                  try:
+                      ftp.sendcmd(f"SITE CHMOD 755 {full}")
+                  except Exception:
+                      pass
 
-          ensure_dir(f"{base_dir}/_backup_lama")
-          has_artisan = exists_file(f"{base_dir}/artisan")
-          keep_entries = {
-              ".well-known",
-              "cgi-bin",
-              "_backup_lama",
-              ".user.ini",
-              ".env",
-              "vendor",
-              "public",
-              "storage",
-              "bootstrap",
-              "app",
-              "config",
-              "database",
-              "resources",
-              "routes",
-              "artisan",
-              "composer.json",
-              "composer.lock",
-              ".htaccess",
-          }
+              ensure_dir(ftp, f"{base_dir}/_backup_lama")
+              keep_entries = {
+                  ".ftp-deploy-sync-state.json",
+                  ".well-known",
+                  "cgi-bin",
+                  "_backup_lama",
+                  ".user.ini",
+                  ".env",
+                  ".htaccess",
+                  "vendor",
+                  "public",
+                  "storage",
+                  "bootstrap",
+                  "app",
+                  "config",
+                  "database",
+                  "resources",
+                  "routes",
+                  "artisan",
+                  "composer.json",
+                  "composer.lock",
+              }
 
-          if not has_artisan:
-              for entry in list_names(base_dir):
+              for entry in list_names(ftp, base_dir):
                   if entry in keep_entries:
                       continue
                   src = f"{base_dir}/{entry}"
                   dst = f"{base_dir}/_backup_lama/{entry}"
-                  if not exists_dir(dst) and not exists_file(dst):
+                  if not exists_dir(ftp, dst) and not exists_file(ftp, dst):
                       try:
                           ftp.rename(src, dst)
                           print(f"Backed up {src} -> {dst}")
                       except Exception as e:
                           print(f"Skip move {src}: {e}")
-          elif exists_file(f"{base_dir}/index.php"):
-              dst = f"{base_dir}/_backup_lama/index.php"
-              try:
-                  if exists_file(dst):
-                      ftp.delete(f"{base_dir}/index.php")
-                  else:
-                      ftp.rename(f"{base_dir}/index.php", dst)
-                  print("Removed/backed up legacy root index.php")
-              except Exception as e:
-                  print(f"Note on legacy index.php: {e}")
 
-          for asset_dir in ["foto", "dna", "senyawa"]:
-              src_asset = f"{base_dir}/_backup_lama/aquadmin/{asset_dir}"
-              dst_asset = f"{base_dir}/public/aquadmin/{asset_dir}"
-              if exists_dir(src_asset) and not exists_dir(dst_asset):
+              if exists_file(ftp, f"{base_dir}/index.php"):
+                  dst = f"{base_dir}/_backup_lama/index.php"
                   try:
-                      ftp.rename(src_asset, dst_asset)
-                      print(f"Moved legacy assets {src_asset} -> {dst_asset}")
+                      if exists_file(ftp, dst):
+                          ftp.delete(f"{base_dir}/index.php")
+                      else:
+                          ftp.rename(f"{base_dir}/index.php", dst)
+                      print("Removed/backed up legacy root index.php")
                   except Exception as e:
-                      print(f"Could not move {src_asset}: {e}")
+                      print(f"Note on legacy index.php: {e}")
 
-          env_candidates = [
-              f"{base_dir}/.env",
-              "/herbaquatic-laravel/.env",
-              "/herbaquatic-laravel/laravel-herb/.env",
-              "/preview.herbaquatic.id/.env",
-              "/bucephalandra.herbaquatic.id/.env",
-          ]
-          source_env = None
-          for cand in env_candidates:
-              if exists_file(cand):
-                  try:
-                      source_env = read_remote_text(cand)
-                      print(f"Found existing .env template at {cand}")
-                      break
-                  except Exception:
-                      pass
-
-          def set_env_kv(text, key, val):
-              pattern = re.compile(rf"(?m)^{re.escape(key)}=.*$")
-              if pattern.search(text):
-                  return pattern.sub(f"{key}={val}", text, count=1)
-              if not text.endswith("\n"):
-                  text += "\n"
-              return text + f"{key}={val}\n"
-
-          if source_env is not None:
-              env_text = source_env
-              env_text = set_env_kv(env_text, "APP_ENV", "production")
-              env_text = set_env_kv(env_text, "APP_DEBUG", "false")
-              env_text = set_env_kv(env_text, "APP_URL", "https://herbaquatic.id")
-              if re.search(r"(?m)^APP_KEY=\s*$", env_text) or not re.search(r"(?m)^APP_KEY=", env_text):
-                  app_key = "base64:" + base64.b64encode(secrets.token_bytes(32)).decode("ascii")
-                  env_text = set_env_kv(env_text, "APP_KEY", app_key)
-          else:
-              with open(".env.example", "r", encoding="utf-8") as f:
-                  env_text = f.read()
-
-              db_host, db_user, db_pass, db_name = "127.0.0.1", "root", "", "herbaqua_kkp"
-              for fpath in [
-                  f"{base_dir}/_backup_lama/aquadmin/assets/fungsi.php",
-                  f"{base_dir}/aquadmin/assets/fungsi.php",
-              ]:
-                  if exists_file(fpath):
+              for asset_dir in ["foto", "dna", "senyawa"]:
+                  src_asset = f"{base_dir}/_backup_lama/aquadmin/{asset_dir}"
+                  dst_asset = f"{base_dir}/public/aquadmin/{asset_dir}"
+                  if exists_dir(ftp, src_asset) and not exists_dir(ftp, dst_asset):
                       try:
-                          fungsi_src = read_remote_text(fpath)
-                          m = re.search(
-                              r'mysqli_connect\s*\(\s*["\']([^"\']*)["\']\s*,\s*["\']([^"\']*)["\']\s*,\s*["\']([^"\']*)["\']\s*,\s*["\']([^"\']*)["\']',
-                              fungsi_src,
-                          )
-                          if m:
-                              db_host, db_user, db_pass, db_name = m.group(1), m.group(2), m.group(3), m.group(4)
-                              print(f"Extracted DB config from {fpath}")
-                              break
+                          ftp.rename(src_asset, dst_asset)
+                          print(f"Moved legacy assets {src_asset} -> {dst_asset}")
+                      except Exception as e:
+                          print(f"Could not move {src_asset}: {e}")
+
+              env_candidates = [
+                  f"{base_dir}/.env",
+                  "/herbaquatic-laravel/.env",
+                  "/herbaquatic-laravel/laravel-herb/.env",
+                  "/preview.herbaquatic.id/.env",
+                  "/bucephalandra.herbaquatic.id/.env",
+              ]
+              source_env = None
+              for cand in env_candidates:
+                  if exists_file(ftp, cand):
+                      try:
+                          source_env = read_remote_text(ftp, cand)
+                          print(f"Found existing .env template at {cand}")
+                          break
                       except Exception:
                           pass
 
-              app_key = "base64:" + base64.b64encode(secrets.token_bytes(32)).decode("ascii")
-              env_text = set_env_kv(env_text, "APP_NAME", '"Herbaquatic Indonesia"')
-              env_text = set_env_kv(env_text, "APP_ENV", "production")
-              env_text = set_env_kv(env_text, "APP_KEY", app_key)
-              env_text = set_env_kv(env_text, "APP_DEBUG", "false")
-              env_text = set_env_kv(env_text, "APP_URL", "https://herbaquatic.id")
-              env_text = set_env_kv(env_text, "DB_CONNECTION", "mysql")
-              env_text = set_env_kv(env_text, "DB_HOST", db_host)
-              env_text = set_env_kv(env_text, "DB_PORT", "3306")
-              env_text = set_env_kv(env_text, "DB_DATABASE", db_name)
-              env_text = set_env_kv(env_text, "DB_USERNAME", db_user)
-              env_text = set_env_kv(env_text, "DB_PASSWORD", f'"{db_pass}"' if any(c in db_pass for c in " #\"'") else db_pass)
-              env_text = set_env_kv(env_text, "SESSION_DRIVER", "file")
-              env_text = set_env_kv(env_text, "CACHE_STORE", "file")
+              def set_env_kv(text, key, val):
+                  pattern = re.compile(rf"(?m)^{re.escape(key)}=.*$")
+                  if pattern.search(text):
+                      return pattern.sub(f"{key}={val}", text, count=1)
+                  if not text.endswith("\n"):
+                      text += "\n"
+                  return text + f"{key}={val}\n"
 
-          write_remote_text(f"{base_dir}/.env", env_text)
-          print("Provisioned /public_html/.env successfully.")
+              if source_env is not None:
+                  env_text = source_env
+                  env_text = set_env_kv(env_text, "APP_ENV", "production")
+                  env_text = set_env_kv(env_text, "APP_DEBUG", "false")
+                  env_text = set_env_kv(env_text, "APP_URL", "https://herbaquatic.id")
+                  env_text = set_env_kv(env_text, "SESSION_DRIVER", "file")
+                  env_text = set_env_kv(env_text, "CACHE_STORE", "file")
+                  if re.search(r"(?m)^APP_KEY=\s*$", env_text) or not re.search(r"(?m)^APP_KEY=", env_text):
+                      app_key = "base64:" + base64.b64encode(secrets.token_bytes(32)).decode("ascii")
+                      env_text = set_env_kv(env_text, "APP_KEY", app_key)
+              else:
+                  with open(".env.example", "r", encoding="utf-8") as f:
+                      env_text = f.read()
 
-          token = secrets.token_hex(24)
-          suffix = secrets.token_hex(8)
-          remote_zip = f"{base_dir}/_deploy_release.zip"
-          remote_php = f"{base_dir}/public/_deploy_extract_{suffix}.php"
+                  db_host, db_user, db_pass, db_name = "127.0.0.1", "root", "", "herbaqua_kkp"
+                  for fpath in [
+                      f"{base_dir}/_backup_lama/aquadmin/assets/fungsi.php",
+                      f"{base_dir}/aquadmin/assets/fungsi.php",
+                  ]:
+                      if exists_file(ftp, fpath):
+                          try:
+                              fungsi_src = read_remote_text(ftp, fpath)
+                              m = re.search(
+                                  r'mysqli_connect\s*\(\s*["\']([^"\']*)["\']\s*,\s*["\']([^"\']*)["\']\s*,\s*["\']([^"\']*)["\']\s*,\s*["\']([^"\']*)["\']',
+                                  fungsi_src,
+                              )
+                              if m:
+                                  db_host, db_user, db_pass, db_name = m.group(1), m.group(2), m.group(3), m.group(4)
+                                  print(f"Extracted DB config from {fpath}")
+                                  break
+                          except Exception:
+                              pass
 
-          import textwrap
-          extractor_php = textwrap.dedent(f"""\
-          <?php
-          if (!hash_equals('{token}', (string)($_GET['token'] ?? ''))) {{
-              http_response_code(403);
-              exit('Forbidden');
-          }}
-          @set_time_limit(300);
-          $baseDir = dirname(__DIR__);
-          $zipPath = $baseDir . '/_deploy_release.zip';
-          $ok = false;
-          $msg = '';
-          try {{
-              if (class_exists('ZipArchive')) {{
-                  $zip = new ZipArchive();
-                  if ($zip->open($zipPath) === true) {{
-                      $ok = $zip->extractTo($baseDir);
-                      $zip->close();
-                      $msg = $ok ? 'Extracted via ZipArchive' : 'ZipArchive extractTo failed';
-                  }} else {{
-                      $msg = 'ZipArchive open failed';
+                  app_key = "base64:" + base64.b64encode(secrets.token_bytes(32)).decode("ascii")
+                  env_text = set_env_kv(env_text, "APP_NAME", '"Herbaquatic Indonesia"')
+                  env_text = set_env_kv(env_text, "APP_ENV", "production")
+                  env_text = set_env_kv(env_text, "APP_KEY", app_key)
+                  env_text = set_env_kv(env_text, "APP_DEBUG", "false")
+                  env_text = set_env_kv(env_text, "APP_URL", "https://herbaquatic.id")
+                  env_text = set_env_kv(env_text, "DB_CONNECTION", "mysql")
+                  env_text = set_env_kv(env_text, "DB_HOST", db_host)
+                  env_text = set_env_kv(env_text, "DB_PORT", "3306")
+                  env_text = set_env_kv(env_text, "DB_DATABASE", db_name)
+                  env_text = set_env_kv(env_text, "DB_USERNAME", db_user)
+                  env_text = set_env_kv(env_text, "DB_PASSWORD", f'"{db_pass}"' if any(c in db_pass for c in " #\"'") else db_pass)
+                  env_text = set_env_kv(env_text, "SESSION_DRIVER", "file")
+                  env_text = set_env_kv(env_text, "CACHE_STORE", "file")
+
+              write_remote_text(ftp, f"{base_dir}/.env", env_text)
+              print("Provisioned /public_html/.env successfully.")
+
+              with open("composer.lock", "rb") as lf:
+                  lock_sha = hashlib.sha256(lf.read()).hexdigest()
+
+              remote_sha_path = f"{base_dir}/vendor/.composer_lock_sha"
+              if exists_file(ftp, f"{base_dir}/vendor/autoload.php") and exists_file(ftp, remote_sha_path):
+                  remote_sha = read_remote_text(ftp, remote_sha_path).strip()
+                  if remote_sha == lock_sha:
+                      need_vendor_extract = False
+                      print("Remote vendor/ matches composer.lock SHA-256; skipping vendor.zip upload.")
+
+              if need_vendor_extract:
+                  extractor_php = textwrap.dedent(f"""\
+                  <?php
+                  if (!hash_equals('{token}', (string)($_GET['token'] ?? ''))) {{
+                      http_response_code(403);
+                      exit('Forbidden');
                   }}
-              }} else {{
-                  $out = [];
-                  $code = 1;
-                  @exec('unzip -o ' . escapeshellarg($zipPath) . ' -d ' . escapeshellarg($baseDir), $out, $code);
-                  $ok = ($code === 0);
-                  $msg = 'unzip exit ' . $code;
-              }}
-              if ($ok) {{
-                  $chmodTree = function ($path) use (&$chmodTree) {{
-                      if (is_dir($path)) {{
-                          @chmod($path, 0755);
-                          foreach (scandir($path) ?: [] as $entry) {{
-                              if ($entry === '.' || $entry === '..' || $entry === '_backup_lama') continue;
-                              $chmodTree($path . '/' . $entry);
-                          }}
+                  @set_time_limit(300);
+                  $baseDir = dirname(__DIR__);
+                  $zipPath = $baseDir . '/_deploy_vendor.zip';
+                  $ok = false;
+                  $msg = '';
+                  try {{
+                      if (!class_exists('ZipArchive')) {{
+                          $msg = 'ZipArchive extension unavailable';
                       }} else {{
-                          @chmod($path, 0644);
+                          $zip = new ZipArchive();
+                          if ($zip->open($zipPath) === true) {{
+                              $ok = $zip->extractTo($baseDir);
+                              $zip->close();
+                              $msg = $ok ? 'Extracted vendor via ZipArchive' : 'ZipArchive extractTo failed';
+                          }} else {{
+                              $msg = 'ZipArchive open failed';
+                          }}
                       }}
-                  }};
-                  foreach (['app', 'bootstrap', 'config', 'database', 'public', 'resources', 'routes', 'storage', 'vendor'] as $sub) {{
-                      $target = $baseDir . '/' . $sub;
-                      if (is_dir($target)) $chmodTree($target);
+                      foreach ([
+                          $baseDir . '/bootstrap/cache/*.php',
+                          $baseDir . '/storage/framework/views/*.php',
+                      ] as $globPattern) {{
+                          foreach (glob($globPattern) ?: [] as $f) {{
+                              @unlink($f);
+                          }}
+                      }}
+                      if ($ok && is_dir($baseDir . '/vendor')) {{
+                          @file_put_contents($baseDir . '/vendor/.composer_lock_sha', '{lock_sha}');
+                      }}
+                      $migNote = 'skipped';
+                      if ($ok && is_file($baseDir . '/vendor/autoload.php') && is_file($baseDir . '/bootstrap/app.php')) {{
+                          try {{
+                              require_once $baseDir . '/vendor/autoload.php';
+                              $app = require $baseDir . '/bootstrap/app.php';
+                              $kernel = $app->make(Illuminate\\Contracts\\Console\\Kernel::class);
+                              $code = $kernel->call('migrate', [
+                                  '--path' => 'database/migrations/2026_12_18_000001_ensure_aquadmin_tables_and_password_column.php',
+                                  '--force' => true,
+                              ]);
+                              $migNote = 'code=' . $code;
+                          }} catch (\\Throwable $e) {{
+                              $migNote = 'warn=' . $e->getMessage();
+                          }}
+                      }}
+                      $msg .= ' | autoload=' . (is_file($baseDir . '/vendor/autoload.php') ? 'yes' : 'no');
+                      $msg .= ' | index=' . (is_file($baseDir . '/public/index.php') ? 'yes' : 'no');
+                      $msg .= ' | htaccess=' . (is_file($baseDir . '/.htaccess') ? 'yes' : 'no');
+                      $msg .= ' | env=' . (is_file($baseDir . '/.env') ? 'yes' : 'no');
+                      $msg .= ' | migrate=' . $migNote;
+                  }} finally {{
+                      @unlink($zipPath);
+                      @unlink(__FILE__);
                   }}
-                  @chmod($baseDir . '/.htaccess', 0644);
-                  @chmod($baseDir . '/artisan', 0644);
-                  @chmod($baseDir . '/.env', 0644);
-              }}
-              foreach ([
-                  $baseDir . '/bootstrap/cache/*.php',
-                  $baseDir . '/storage/framework/views/*.php',
-              ] as $globPattern) {{
-                  foreach (glob($globPattern) ?: [] as $f) {{
-                      @unlink($f);
-                  }}
-              }}
-              $pubIdx = is_file($baseDir . '/public/index.php') ? substr(sprintf('%o', fileperms($baseDir . '/public/index.php')), -4) : 'missing';
-              $rootHt = is_file($baseDir . '/.htaccess') ? substr(sprintf('%o', fileperms($baseDir . '/.htaccess')), -4) : 'missing';
-              $msg .= " | public/index.php=$pubIdx | .htaccess=$rootHt";
-          }} finally {{
-              @unlink($zipPath);
-              @unlink(__FILE__);
-          }}
-          http_response_code($ok ? 200 : 500);
-          echo $msg;
-          """)
+                  http_response_code($ok ? 200 : 500);
+                  echo $msg;
+                  """)
 
-          import textwrap
-          import urllib.error
-
-          try:
-              for ht in (f"{base_dir}/.htaccess", f"{base_dir}/public/.htaccess"):
-                  if exists_file(ht):
-                      try:
-                          ftp.delete(ht)
-                          print(f"Removed old {ht} before extraction")
-                      except Exception as e:
-                          print(f"Could not delete {ht}: {e}")
-
-              try:
-                  ftp.sendcmd(f"SITE CHMOD 755 {base_dir}")
-                  ftp.sendcmd(f"SITE CHMOD 755 {base_dir}/public")
-              except Exception:
-                  pass
-
-              print("Uploading release.zip...")
-              with open("release.zip", "rb") as zf:
-                  ftp.storbinary(f"STOR {remote_zip}", zf)
-              print("Uploading one-shot extractor...")
-              write_remote_text(remote_php, extractor_php)
-              try:
-                  ftp.sendcmd(f"SITE CHMOD 644 {remote_php}")
-              except Exception:
-                  pass
-
-              url = f"https://herbaquatic.id/public/_deploy_extract_{suffix}.php?token={token}"
-              req = urllib.request.Request(url, headers={"User-Agent": "Herbaquatic-Deploy/1.0"})
-              try:
-                  with urllib.request.urlopen(req, timeout=180) as resp:
-                      body = resp.read().decode("utf-8", errors="replace")
-                      print(f"Extractor HTTP {resp.status}: {body}")
-                      if resp.status != 200:
-                          raise RuntimeError(f"Extractor failed: {resp.status} {body}")
-              except urllib.error.HTTPError as he:
-                  err_body = he.read().decode("utf-8", errors="replace")
-                  print(f"Extractor HTTPError {he.code}: {err_body[:500]}")
-                  raise
-          finally:
-              for p in (remote_zip, remote_php):
+                  print("Uploading vendor.zip...")
+                  with open("vendor.zip", "rb") as zf:
+                      ftp.storbinary(f"STOR {remote_zip}", zf)
+                  print("Uploading one-shot vendor extractor...")
+                  write_remote_text(ftp, remote_php, extractor_php)
+                  uploaded_temp_files = True
                   try:
-                      if exists_file(p):
-                          ftp.delete(p)
+                      ftp.sendcmd(f"SITE CHMOD 644 {remote_php}")
                   except Exception:
                       pass
+          finally:
               try:
                   ftp.quit()
               except Exception:
                   pass
+
+          if need_vendor_extract:
+              urls = [
+                  f"https://herbaquatic.id/public/_deploy_vendor_{suffix}.php?token={token}",
+                  f"https://herbaquatic.id/_deploy_vendor_{suffix}.php?token={token}",
+              ]
+              last_http_err = None
+              succeeded = False
+              try:
+                  for url in urls:
+                      req = urllib.request.Request(url, headers={"User-Agent": "Herbaquatic-Deploy/1.0"})
+                      try:
+                          with urllib.request.urlopen(req, timeout=180) as resp:
+                              body = resp.read().decode("utf-8", errors="replace")
+                              print(f"Extractor HTTP {resp.status} ({url.split('?')[0]}): {body}")
+                              if resp.status != 200:
+                                  raise RuntimeError(f"Extractor failed: {resp.status} {body}")
+                              succeeded = True
+                              uploaded_temp_files = False
+                              break
+                      except urllib.error.HTTPError as he:
+                          err_body = he.read().decode("utf-8", errors="replace")
+                          print(f"Extractor HTTPError {he.code} on {url.split('?')[0]}: {err_body[:300]}")
+                          last_http_err = he
+                          if he.code != 404:
+                              raise
+                  if not succeeded:
+                      raise RuntimeError(f"Extractor failed on all URLs: {last_http_err}")
+              finally:
+                  if uploaded_temp_files:
+                      try:
+                          cleanup_ftp = connect_ftp(timeout=30)
+                          try:
+                              for p in (remote_zip, remote_php):
+                                  if exists_file(cleanup_ftp, p):
+                                      cleanup_ftp.delete(p)
+                                      print(f"Cleaned up {p}")
+                          finally:
+                              cleanup_ftp.quit()
+                      except Exception as ce:
+                          print(f"Cleanup note: {ce}")
           PY
 
       - name: Verify live main domain endpoints
         run: |
           sleep 3
           for check in \
-            "https://herbaquatic.id/|Herbaquatic Indonesia" \
-            "https://herbaquatic.id/database|Database Tumbuhan Akuatik" \
-            "https://herbaquatic.id/aquadmin/masuk|Masuk ke Dashboard"; do
+            "https://herbaquatic.id/|Herbaquatic Indonesia|200" \
+            "https://herbaquatic.id/database|Database Tumbuhan Akuatik|200" \
+            "https://herbaquatic.id/aquadmin/masuk|Masuk ke Dashboard|200" \
+            "https://herbaquatic.id/.env||403"; do
             url="${check%%|*}"
-            expected="${check##*|}"
+            rest="${check#*|}"
+            expected="${rest%%|*}"
+            expected_code="${rest##*|}"
             code=$(curl -sS -L -o /tmp/page.html -w "%{http_code}" "$url")
-            echo "$url -> HTTP $code"
-            test "$code" = "200"
-            grep -q "$expected" /tmp/page.html
+            echo "$url -> HTTP $code (expected $expected_code)"
+            if [ "$code" != "$expected_code" ]; then
+              head -c 300 /tmp/page.html || true
+              echo ""
+              exit 1
+            fi
+            if [ -n "$expected" ] && ! grep -q "$expected" /tmp/page.html; then
+              echo "Expected text '$expected' missing in response from $url:"
+              head -c 300 /tmp/page.html || true
+              echo ""
+              exit 1
+            fi
           done
