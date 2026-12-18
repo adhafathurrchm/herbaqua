@@ -50,7 +50,10 @@ jobs:
           with zipfile.ZipFile("release.zip", "w", zipfile.ZIP_DEFLATED) as zf:
               for fname in include_files:
                   if os.path.isfile(fname):
-                      zf.write(fname, fname)
+                      info = zipfile.ZipInfo(fname)
+                      info.external_attr = 0o100644 << 16
+                      with open(fname, "rb") as fh:
+                          zf.writestr(info, fh.read(), zipfile.ZIP_DEFLATED)
                       count += 1
               for dname in include_dirs:
                   if not os.path.isdir(dname):
@@ -60,13 +63,14 @@ jobs:
                       if any(rel_root.startswith(p) for p in skip_prefixes):
                           continue
                       for f in files:
-                          if f == ".gitkeep" and rel_root.startswith("storage/"):
-                              pass
                           full = os.path.join(root, f)
                           arc = full.replace("\\", "/")
                           if any(arc.startswith(p) for p in skip_prefixes):
                               continue
-                          zf.write(full, arc)
+                          info = zipfile.ZipInfo(arc)
+                          info.external_attr = 0o100644 << 16
+                          with open(full, "rb") as fh:
+                              zf.writestr(info, fh.read(), zipfile.ZIP_DEFLATED)
                           count += 1
           print(f"Created release.zip with {count} files ({os.path.getsize('release.zip')} bytes)")
           PY
@@ -310,7 +314,9 @@ jobs:
           remote_zip = f"{base_dir}/_deploy_release.zip"
           remote_php = f"{base_dir}/public/_deploy_extract_{suffix}.php"
 
-          extractor_php = f"""<?php
+          import textwrap
+          extractor_php = textwrap.dedent(f"""\
+          <?php
           if (!hash_equals('{token}', (string)($_GET['token'] ?? ''))) {{
               http_response_code(403);
               exit('Forbidden');
@@ -337,6 +343,26 @@ jobs:
                   $ok = ($code === 0);
                   $msg = 'unzip exit ' . $code;
               }}
+              if ($ok) {{
+                  $chmodTree = function ($path) use (&$chmodTree) {{
+                      if (is_dir($path)) {{
+                          @chmod($path, 0755);
+                          foreach (scandir($path) ?: [] as $entry) {{
+                              if ($entry === '.' || $entry === '..' || $entry === '_backup_lama') continue;
+                              $chmodTree($path . '/' . $entry);
+                          }}
+                      }} else {{
+                          @chmod($path, 0644);
+                      }}
+                  }};
+                  foreach (['app', 'bootstrap', 'config', 'database', 'public', 'resources', 'routes', 'storage', 'vendor'] as $sub) {{
+                      $target = $baseDir . '/' . $sub;
+                      if (is_dir($target)) $chmodTree($target);
+                  }}
+                  @chmod($baseDir . '/.htaccess', 0644);
+                  @chmod($baseDir . '/artisan', 0644);
+                  @chmod($baseDir . '/.env', 0644);
+              }}
               foreach ([
                   $baseDir . '/bootstrap/cache/*.php',
                   $baseDir . '/storage/framework/views/*.php',
@@ -345,13 +371,16 @@ jobs:
                       @unlink($f);
                   }}
               }}
+              $pubIdx = is_file($baseDir . '/public/index.php') ? substr(sprintf('%o', fileperms($baseDir . '/public/index.php')), -4) : 'missing';
+              $rootHt = is_file($baseDir . '/.htaccess') ? substr(sprintf('%o', fileperms($baseDir . '/.htaccess')), -4) : 'missing';
+              $msg .= " | public/index.php=$pubIdx | .htaccess=$rootHt";
           }} finally {{
               @unlink($zipPath);
               @unlink(__FILE__);
           }}
           http_response_code($ok ? 200 : 500);
           echo $msg;
-          """
+          """)
 
           try:
               print("Uploading release.zip...")
