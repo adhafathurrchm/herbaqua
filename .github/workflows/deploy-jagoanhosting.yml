@@ -1,9 +1,11 @@
 name: Deploy to Jagoan Hosting
 
+# Manual dispatch only: FTP user deploy@herbaquatic.id is chrooted to
+# /home/herbaqua/herbaquatic-laravel/laravel-herb, NOT /home/herbaqua/public_html.
+# Keeping push disabled prevents creating nested /public_html folders inside preview.
+# To enable auto-deploy for herbaquatic.id, point an FTP account to /home/herbaqua/public_html
+# and set FTP_SERVER_DIR=/ before re-enabling the push trigger.
 on:
-  push:
-    branches:
-      - main
   workflow_dispatch:
 
 concurrency:
@@ -28,7 +30,7 @@ jobs:
       - name: Install production vendor dependencies
         run: composer install --no-dev --optimize-autoloader --no-interaction --prefer-dist
 
-      - name: Sync Laravel app files to /public_html via FTP
+      - name: Sync Laravel app files via FTP
         uses: SamKirkland/FTP-Deploy-Action@v4.3.5
         with:
           server: ${{ secrets.FTP_SERVER }}
@@ -38,7 +40,7 @@ jobs:
           port: 21
           timeout: 60000
           log-level: standard
-          server-dir: /public_html/
+          server-dir: ${{ secrets.FTP_SERVER_DIR }}
           local-dir: ./
           dangerous-clean-slate: false
           exclude: |
@@ -95,6 +97,7 @@ jobs:
           FTP_SERVER: ${{ secrets.FTP_SERVER }}
           FTP_USERNAME: ${{ secrets.FTP_USERNAME }}
           FTP_PASSWORD: ${{ secrets.FTP_PASSWORD }}
+          FTP_SERVER_DIR: ${{ secrets.FTP_SERVER_DIR }}
         run: |
           python3 - <<'PY'
           import base64
@@ -179,7 +182,7 @@ jobs:
               except Exception:
                   return []
 
-          base_dir = "/public_html"
+          base_dir = (os.environ.get("FTP_SERVER_DIR") or "/").strip().rstrip("/") or "/"
           ftp = connect_ftp(timeout=180)
           need_vendor_extract = True
           uploaded_temp_files = False
