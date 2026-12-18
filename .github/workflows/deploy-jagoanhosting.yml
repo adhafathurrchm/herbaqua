@@ -8,7 +8,7 @@ on:
 
 concurrency:
   group: deploy-jagoanhosting
-  cancel-in-progress: false
+  cancel-in-progress: true
 
 jobs:
   deploy:
@@ -28,25 +28,63 @@ jobs:
       - name: Install production vendor dependencies
         run: composer install --no-dev --optimize-autoloader --no-interaction --prefer-dist
 
-      - name: Install lftp
+      - name: Build release.zip archive
         run: |
-          sudo apt-get update -qq
-          sudo apt-get install -y -qq lftp
+          python3 - <<'PY'
+          import os
+          import zipfile
 
-      - name: Prepare main domain (/public_html) backup, assets, and .env via FTP
-        id: ftp_prep
+          include_dirs = ["app", "bootstrap", "config", "database", "public", "resources", "routes", "storage", "vendor"]
+          include_files = [".htaccess", "artisan", "composer.json", "composer.lock"]
+
+          skip_prefixes = (
+              "storage/logs/",
+              "storage/framework/cache/",
+              "storage/framework/sessions/",
+              "storage/framework/views/",
+              "bootstrap/cache/",
+              "public/aquadmin/",
+          )
+
+          count = 0
+          with zipfile.ZipFile("release.zip", "w", zipfile.ZIP_DEFLATED) as zf:
+              for fname in include_files:
+                  if os.path.isfile(fname):
+                      zf.write(fname, fname)
+                      count += 1
+              for dname in include_dirs:
+                  if not os.path.isdir(dname):
+                      continue
+                  for root, dirs, files in os.walk(dname):
+                      rel_root = root.replace("\\", "/").rstrip("/") + "/"
+                      if any(rel_root.startswith(p) for p in skip_prefixes):
+                          continue
+                      for f in files:
+                          if f == ".gitkeep" and rel_root.startswith("storage/"):
+                              pass
+                          full = os.path.join(root, f)
+                          arc = full.replace("\\", "/")
+                          if any(arc.startswith(p) for p in skip_prefixes):
+                              continue
+                          zf.write(full, arc)
+                          count += 1
+          print(f"Created release.zip with {count} files ({os.path.getsize('release.zip')} bytes)")
+          PY
+
+      - name: Deploy release.zip to /public_html via FTP + HTTPS extractor
         env:
           FTP_SERVER: ${{ secrets.FTP_SERVER }}
           FTP_USERNAME: ${{ secrets.FTP_USERNAME }}
           FTP_PASSWORD: ${{ secrets.FTP_PASSWORD }}
         run: |
           python3 - <<'PY'
+          import base64
           import ftplib
           import io
           import os
           import re
           import secrets
-          import base64
+          import urllib.request
 
           host = os.environ["FTP_SERVER"].strip()
           user = os.environ["FTP_USERNAME"]
@@ -94,10 +132,11 @@ jobs:
 
           def list_names(path):
               try:
-                  entries = []
+                  cur = ftp.pwd()
                   ftp.cwd(path)
                   names = ftp.nlst()
-                  ftp.cwd("/")
+                  ftp.cwd(cur)
+                  entries = []
                   for n in names:
                       b = os.path.basename(n.rstrip("/"))
                       if b not in (".", "..", ""):
@@ -109,7 +148,6 @@ jobs:
           base_dir = "/public_html"
           ensure_dir(base_dir)
 
-          # Ensure writable Laravel runtime dirs exist
           for rel in [
               "storage",
               "storage/framework",
@@ -124,6 +162,11 @@ jobs:
               "public/aquadmin",
               "public/uploads",
               "public/uploads/herbaquatic",
+              "public/uploads/herbaquatic/foto",
+              "public/uploads/herbaquatic/gulma",
+              "public/uploads/herbaquatic/senyawa",
+              "public/uploads/herbaquatic/dna",
+              "public/uploads/herbaquatic/videos",
           ]:
               full = f"{base_dir}/{rel}"
               ensure_dir(full)
@@ -132,7 +175,6 @@ jobs:
               except Exception:
                   pass
 
-          # Non-destructive backup of legacy files on first deploy
           ensure_dir(f"{base_dir}/_backup_lama")
           has_artisan = exists_file(f"{base_dir}/artisan")
           keep_entries = {
@@ -153,6 +195,7 @@ jobs:
               "artisan",
               "composer.json",
               "composer.lock",
+              ".htaccess",
           }
 
           if not has_artisan:
@@ -178,7 +221,6 @@ jobs:
               except Exception as e:
                   print(f"Note on legacy index.php: {e}")
 
-          # Preserve legacy media folders (foto, dna, senyawa) without copying legacy PHP scripts
           for asset_dir in ["foto", "dna", "senyawa"]:
               src_asset = f"{base_dir}/_backup_lama/aquadmin/{asset_dir}"
               dst_asset = f"{base_dir}/public/aquadmin/{asset_dir}"
@@ -189,7 +231,6 @@ jobs:
                   except Exception as e:
                       print(f"Could not move {src_asset}: {e}")
 
-          # Provision /public_html/.env in memory
           env_candidates = [
               f"{base_dir}/.env",
               "/herbaquatic-laravel/.env",
@@ -264,82 +305,79 @@ jobs:
           write_remote_text(f"{base_dir}/.env", env_text)
           print("Provisioned /public_html/.env successfully.")
 
-          need_vendor = "false" if exists_file(f"{base_dir}/vendor/autoload.php") else "true"
-          print(f"need_vendor={need_vendor}")
-          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as gh_out:
-              gh_out.write(f"need_vendor={need_vendor}\n")
+          token = secrets.token_hex(24)
+          suffix = secrets.token_hex(8)
+          remote_zip = f"{base_dir}/_deploy_release.zip"
+          remote_php = f"{base_dir}/public/_deploy_extract_{suffix}.php"
 
-          ftp.quit()
-          PY
+          extractor_php = f"""<?php
+          if (!hash_equals('{token}', (string)($_GET['token'] ?? ''))) {{
+              http_response_code(403);
+              exit('Forbidden');
+          }}
+          @set_time_limit(300);
+          $baseDir = dirname(__DIR__);
+          $zipPath = $baseDir . '/_deploy_release.zip';
+          $ok = false;
+          $msg = '';
+          try {{
+              if (class_exists('ZipArchive')) {{
+                  $zip = new ZipArchive();
+                  if ($zip->open($zipPath) === true) {{
+                      $ok = $zip->extractTo($baseDir);
+                      $zip->close();
+                      $msg = $ok ? 'Extracted via ZipArchive' : 'ZipArchive extractTo failed';
+                  }} else {{
+                      $msg = 'ZipArchive open failed';
+                  }}
+              }} else {{
+                  $out = [];
+                  $code = 1;
+                  @exec('unzip -o ' . escapeshellarg($zipPath) . ' -d ' . escapeshellarg($baseDir), $out, $code);
+                  $ok = ($code === 0);
+                  $msg = 'unzip exit ' . $code;
+              }}
+              foreach ([
+                  $baseDir . '/bootstrap/cache/*.php',
+                  $baseDir . '/storage/framework/views/*.php',
+              ] as $globPattern) {{
+                  foreach (glob($globPattern) ?: [] as $f) {{
+                      @unlink($f);
+                  }}
+              }}
+          }} finally {{
+              @unlink($zipPath);
+              @unlink(__FILE__);
+          }}
+          http_response_code($ok ? 200 : 500);
+          echo $msg;
+          """
 
-      - name: Sync Laravel App to /public_html/
-        uses: SamKirkland/FTP-Deploy-Action@v4.3.5
-        with:
-          server: ${{ secrets.FTP_SERVER }}
-          username: ${{ secrets.FTP_USERNAME }}
-          password: ${{ secrets.FTP_PASSWORD }}
-          protocol: ftp
-          port: 21
-          timeout: 60000
-          log-level: standard
-          server-dir: /public_html/
-          local-dir: ./
-          dangerous-clean-slate: false
-          exclude: |
-            **/.git*
-            **/.git*/**
-            **/.github/**
-            .env
-            .env.*
-            node_modules/**
-            vendor/**
-            storage/logs/**
-            storage/framework/cache/**
-            storage/framework/sessions/**
-            storage/framework/views/**
-            tests/**
-            phpunit.xml
-            README.md
-
-      - name: Sync vendor/ to /public_html/vendor via lftp
-        if: steps.ftp_prep.outputs.need_vendor == 'true'
-        env:
-          FTP_SERVER: ${{ secrets.FTP_SERVER }}
-          FTP_USERNAME: ${{ secrets.FTP_USERNAME }}
-          FTP_PASSWORD: ${{ secrets.FTP_PASSWORD }}
-        run: |
-          python3 - <<'PY'
-          import os
-          import subprocess
-          import tempfile
-
-          host = os.environ["FTP_SERVER"].strip()
-          user = os.environ["FTP_USERNAME"]
-          pwd = os.environ["FTP_PASSWORD"]
-
-          def lftp_quote(s):
-              return '"' + s.replace('\\', '\\\\').replace('"', '\\"') + '"'
-
-          script = "\n".join([
-              "set ftp:ssl-allow no",
-              "set net:timeout 60",
-              "set net:max-retries 3",
-              f"open -u {lftp_quote(user)},{lftp_quote(pwd)} {lftp_quote(host)}",
-              "mkdir -p -f /public_html/vendor",
-              "mirror -R --parallel=5 --only-newer vendor /public_html/vendor",
-              "bye",
-              "",
-          ])
-
-          fd, path = tempfile.mkstemp(prefix="lftp_", suffix=".txt")
           try:
-              with os.fdopen(fd, "w", encoding="utf-8") as f:
-                  f.write(script)
-              os.chmod(path, 0o600)
-              subprocess.run(["lftp", "-f", path], check=True)
+              print("Uploading release.zip...")
+              with open("release.zip", "rb") as zf:
+                  ftp.storbinary(f"STOR {remote_zip}", zf)
+              print("Uploading one-shot extractor...")
+              write_remote_text(remote_php, extractor_php)
+
+              url = f"https://herbaquatic.id/public/_deploy_extract_{suffix}.php?token={token}"
+              req = urllib.request.Request(url, headers={"User-Agent": "Herbaquatic-Deploy/1.0"})
+              with urllib.request.urlopen(req, timeout=180) as resp:
+                  body = resp.read().decode("utf-8", errors="replace")
+                  print(f"Extractor HTTP {resp.status}: {body}")
+                  if resp.status != 200:
+                      raise RuntimeError(f"Extractor failed: {resp.status} {body}")
           finally:
-              if os.path.exists(path):
-                  os.remove(path)
+              for p in (remote_zip, remote_php):
+                  try:
+                      if exists_file(p):
+                          ftp.delete(p)
+                  except Exception:
+                      pass
+              try:
+                  ftp.quit()
+              except Exception:
+                  pass
           PY
 
       - name: Verify live main domain endpoints
