@@ -53,6 +53,8 @@ class SpeciesController extends Controller
         // 2. Kumpulkan data sesuai filter wilayah
         $items = collect();
 
+        $useModal = !file_exists(public_path('leaf.php'));
+
         // A. KALIMANTAN (tabel 'data')
         if ($regionVisibility['kalimantan'] && in_array($selectedRegion, ['all', 'kalimantan']) && Schema::hasTable('data')) {
             $query = DB::table('data')
@@ -95,7 +97,7 @@ class SpeciesController extends Controller
                 $query->whereNotNull('data.dna')->where('data.dna', '!=', '');
             }
 
-            $kalimantanRows = $query->get()->map(function ($row) {
+            $kalimantanRows = $query->get()->map(function ($row) use ($useModal) {
                 return [
                     'id' => $row->id,
                     'type' => 'kalimantan',
@@ -115,6 +117,7 @@ class SpeciesController extends Controller
                     'warna_tua' => $row->warna_tua,
                     'warna_muda' => $row->warna_muda,
                     'detail_url' => $this->resolveLeafUrl('leaf', $row->id),
+                    'is_modal' => $useModal,
                     'morphology' => [
                         'Bentuk Daun' => $row->bentuk_daun ?: '-',
                         'Ujung Daun' => $row->bentuk_ujungdaun ?: '-',
@@ -144,7 +147,7 @@ class SpeciesController extends Controller
 
             // Sulawesi tidak punya kolom DNA
             if ($hasDna != '1') {
-                $sulawesiRows = $query->get()->map(function ($row) {
+                $sulawesiRows = $query->get()->map(function ($row) use ($useModal) {
                     return [
                         'id' => $row->id_sulawesi,
                         'type' => 'sulawesi',
@@ -164,6 +167,7 @@ class SpeciesController extends Controller
                         'warna_tua' => null,
                         'warna_muda' => null,
                         'detail_url' => $this->resolveLeafUrl('tnm', $row->id_sulawesi),
+                        'is_modal' => $useModal,
                         'morphology' => [
                             'Nomor Koleksi' => !empty($row->no_kol) ? 'No. ' . $row->no_kol : '-',
                             'Suku / Famili' => $row->suku ?: 'Hydrocharitaceae',
@@ -191,7 +195,7 @@ class SpeciesController extends Controller
             }
 
             if ($hasDna != '1') {
-                $duniaRows = $query->get()->map(function ($row) {
+                $duniaRows = $query->get()->map(function ($row) use ($useModal) {
                     $sciName = trim(($row->genus ?? '') . ' ' . ($row->species ?? ''));
                     return [
                         'id' => $row->id_dunia,
@@ -212,6 +216,7 @@ class SpeciesController extends Controller
                         'warna_tua' => null,
                         'warna_muda' => null,
                         'detail_url' => $this->resolveLeafUrl('plant', $row->id_dunia),
+                        'is_modal' => $useModal,
                         'morphology' => [
                             'Kingdom' => $row->kingdom ?: 'Plantae',
                             'Ordo' => $row->ordo ?: 'Alismatales',
@@ -238,7 +243,7 @@ class SpeciesController extends Controller
                 });
             }
 
-            $gulmaRows = $query->get()->map(function ($row) {
+            $gulmaRows = $query->get()->map(function ($row) use ($useModal) {
                 $attrs = json_decode($row->atribut_dinamis ?? '[]', true);
                 $morphology = [];
                 if (is_array($attrs)) {
@@ -286,7 +291,7 @@ class SpeciesController extends Controller
                     'warna_tua' => null,
                     'warna_muda' => null,
                     'detail_url' => $this->resolveLeafUrl('gulma', $row->id_gulma),
-                    'is_modal' => false,
+                    'is_modal' => $useModal,
                     'morphology' => $morphology,
                 ];
             });
@@ -327,14 +332,13 @@ class SpeciesController extends Controller
     private function resolveLeafUrl($p, $pk)
     {
         $baseUrl = request()->getBaseUrl(); // misal "/herb2/laravel-herb/public"
-        $rootFolder = 'herb2';
         if (!empty($baseUrl)) {
             $segments = array_values(array_filter(explode('/', $baseUrl)));
             if (!empty($segments)) {
-                $rootFolder = $segments[0];
+                return "/{$segments[0]}/leaf.php?p={$p}&pk={$pk}";
             }
         }
-        return "/{$rootFolder}/leaf.php?p={$p}&pk={$pk}";
+        return "/leaf.php?p={$p}&pk={$pk}";
     }
 
     /**

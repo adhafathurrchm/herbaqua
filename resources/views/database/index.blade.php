@@ -903,7 +903,7 @@
         @foreach($paginator as $item)
           @php $isModalItem = !empty($item['is_modal']); @endphp
           @if($isModalItem)
-            <div class="db-plant-card" role="button" tabindex="0" data-plant="{{ json_encode($item) }}" onclick="openPlantModal(JSON.parse(this.dataset.plant))" title="Lihat detail {{ $item['name'] }}">
+            <div class="db-plant-card" role="button" tabindex="0" data-plant="{{ json_encode($item) }}" onclick="openPlantModal(JSON.parse(this.dataset.plant))" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openPlantModal(JSON.parse(this.dataset.plant));}" title="Lihat detail {{ $item['name'] }}">
           @else
             <a href="{{ $item['detail_url'] }}" class="db-plant-card" title="Buka lembar spesimen {{ $item['name'] }} di luar portal">
           @endif
@@ -955,7 +955,7 @@
               </div>
 
               <span class="db-card-btn">
-                <span>{{ $isModalItem ? 'Lihat Detail Gulma' : 'Buka Lembar Morfologi' }}</span>
+                <span>{{ ($item['type'] ?? '') === 'gulma' ? 'Lihat Detail Gulma' : 'Buka Lembar Morfologi' }}</span>
                 <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5"><polyline points="9 18 15 12 9 6"/></svg>
               </span>
             </div>
@@ -1111,13 +1111,18 @@
       }
     }
 
-    // Populate Morphology Table
+    // Populate Morphology Table safely without DOM XSS
     const table = document.getElementById('modalSpecsTable');
     table.innerHTML = '';
     if (item.morphology) {
       for (const [key, val] of Object.entries(item.morphology)) {
         const tr = document.createElement('tr');
-        tr.innerHTML = `<td>${key}</td><td>${val}</td>`;
+        const tdKey = document.createElement('td');
+        tdKey.textContent = key;
+        const tdVal = document.createElement('td');
+        tdVal.textContent = val;
+        tr.appendChild(tdKey);
+        tr.appendChild(tdVal);
         table.appendChild(tr);
       }
     }
