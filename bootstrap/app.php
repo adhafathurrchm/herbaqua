@@ -11,6 +11,7 @@ return Application::configure(basePath: dirname(__DIR__))
         health: '/up',
     )
     ->withMiddleware(function (Middleware $middleware): void {
+        $middleware->trustProxies(at: '*');
         $middleware->alias([
             'aquadmin.auth' => \App\Http\Middleware\AquadminAuth::class,
             'aquadmin.headers' => \App\Http\Middleware\AquadminSecurityHeaders::class,

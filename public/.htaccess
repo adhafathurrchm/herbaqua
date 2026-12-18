@@ -14,9 +14,12 @@
     RewriteRule .* - [E=HTTP_X_XSRF-TOKEN:%{HTTP:X-XSRF-Token}]
 
     # Route /aquadmin and legacy PHP admin entrypoints to Laravel while keeping /aquadmin/foto/* static assets accessible
+    <IfModule mod_dir.c>
+        DirectorySlash Off
+    </IfModule>
     RewriteRule ^aquadmin/?$ index.php [L]
     RewriteRule ^aquadmin/index\.php$ index.php [L]
-    RewriteRule ^aquadmin/(login|assets|pdf)/.*$ index.php [L]
+    RewriteRule ^aquadmin/(login|assets|pdf)(/.*)?$ index.php [L]
 
     # Redirect Trailing Slashes If Not A Folder...
     RewriteCond %{REQUEST_FILENAME} !-d

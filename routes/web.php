@@ -19,8 +19,10 @@ Route::get('/blog', [HomeController::class, 'blogIndex'])->name('blog.index');
 Route::get('/blog/{id}', [HomeController::class, 'showBlog'])->name('blog.show');
 
 Route::prefix('aquadmin')->name('aquadmin.')->middleware('aquadmin.headers')->group(function () {
-    Route::get('/login', [AuthController::class, 'showLogin'])->name('login');
-    Route::post('/login', [AuthController::class, 'login'])->name('login.submit');
+    Route::get('/masuk', [AuthController::class, 'showLogin'])->name('login');
+    Route::post('/masuk', [AuthController::class, 'login'])->name('login.submit');
+    Route::get('/login', [AuthController::class, 'showLogin']);
+    Route::post('/login', [AuthController::class, 'login']);
     Route::get('/login/index.php', fn () => redirect()->route('aquadmin.dashboard'));
 
     Route::middleware('aquadmin.auth')->group(function () {
