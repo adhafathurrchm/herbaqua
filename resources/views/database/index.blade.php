@@ -777,19 +777,19 @@
     <div class="container">
       
       <!-- Breadcrumb & Back to Home -->
-      <div style="display: flex; justify-content: flex-start; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 20px;">
+      <div style="display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 20px;">
         <a href="{{ route('home') }}#jelajahi" style="display: inline-flex; align-items: center; min-height: 44px; gap: 7px; font-size: 13px; font-weight: 600; color: var(--color-forest-dark); text-decoration: none; background: #FFFFFF; padding: 8px 16px; border-radius: var(--radius-full); border: 1px solid rgba(0, 0, 0, 0.08); box-shadow: 0 1px 3px rgba(0, 0, 0, 0.03); transition: var(--transition-smooth);">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><line x1="19" y1="12" x2="5" y2="12"></line><polyline points="12 19 5 12 12 5"></polyline></svg>
           <span>Kembali</span>
         </a>
+        <div class="tag-badge" style="margin-left: auto;">
+          <span class="dot dot-green"></span>
+          <span>HERBARIUM & TAKSONOMI DIGITAL</span>
+        </div>
       </div>
 
       <div class="db-hero-header">
         <div class="db-hero-title-box">
-          <div class="tag-badge" style="margin-bottom: 10px;">
-            <span class="dot dot-green"></span>
-            <span>HERBARIUM & TAKSONOMI DIGITAL</span>
-          </div>
           <h1 class="section-title" style="margin-bottom: 10px;">Database Tumbuhan Akuatik</h1>
           <p class="section-subtitle">
             Inventarisasi flora perairan tawar Indonesia yang mencakup data botani, tipe substrat, morfologi komparatif daun, dan sekuens DNA terverifikasi.

@@ -255,8 +255,15 @@ class SpeciesController extends Controller
                 }
 
                 $imgUrl = null;
-                if (!empty($row->foto) && file_exists(public_path('aquadmin/foto/gulma/' . $row->foto))) {
-                    $imgUrl = asset('aquadmin/foto/gulma/' . rawurlencode($row->foto)) . '?v=' . filemtime(public_path('aquadmin/foto/gulma/' . $row->foto));
+                if (!empty($row->foto)) {
+                    $gulmaFile = basename(trim((string) $row->foto));
+                    if (file_exists(public_path('uploads/herbaquatic/gulma/' . $gulmaFile))) {
+                        $imgUrl = asset('uploads/herbaquatic/gulma/' . rawurlencode($gulmaFile)) . '?v=' . filemtime(public_path('uploads/herbaquatic/gulma/' . $gulmaFile));
+                    } elseif (file_exists(public_path('aquadmin/foto/gulma/' . $gulmaFile))) {
+                        $imgUrl = asset('aquadmin/foto/gulma/' . rawurlencode($gulmaFile)) . '?v=' . filemtime(public_path('aquadmin/foto/gulma/' . $gulmaFile));
+                    } else {
+                        $imgUrl = $this->resolvePhotoUrl($gulmaFile, 'gulma');
+                    }
                 }
 
                 return [
@@ -340,21 +347,26 @@ class SpeciesController extends Controller
             return null;
         }
 
-        $foto = trim($foto);
+        $foto = basename(trim((string) $foto));
 
-        // 1. Cek folder aquadmin/foto/
+        // 1. Cek folder uploads/herbaquatic/foto/ (Laravel upload)
+        if (file_exists(public_path('uploads/herbaquatic/foto/' . $foto))) {
+            return asset('uploads/herbaquatic/foto/' . rawurlencode($foto));
+        }
+
+        // 2. Cek folder aquadmin/foto/ (legacy)
         if (file_exists(public_path('aquadmin/foto/' . $foto))) {
-            return asset('aquadmin/foto/' . $foto);
+            return asset('aquadmin/foto/' . rawurlencode($foto));
         }
 
-        // 2. Cek folder adex/assets/images/
+        // 3. Cek folder adex/assets/images/
         if (file_exists(public_path('adex/assets/images/' . $foto))) {
-            return asset('adex/assets/images/' . $foto);
+            return asset('adex/assets/images/' . rawurlencode($foto));
         }
 
-        // 3. Cek folder images/
+        // 4. Cek folder images/
         if (file_exists(public_path('images/' . $foto))) {
-            return asset('images/' . $foto);
+            return asset('images/' . rawurlencode($foto));
         }
 
         // Jika file tidak ada pada database/server, kembalikan null (jangan pakai foto tanaman lain)

@@ -11,7 +11,12 @@
 
     # Handle X-XSRF-Token Header
     RewriteCond %{HTTP:x-xsrf-token} .
-    RewriteRule .* - [E=HTTP_X_XSRF_TOKEN:%{HTTP:X-XSRF-Token}]
+    RewriteRule .* - [E=HTTP_X_XSRF-TOKEN:%{HTTP:X-XSRF-Token}]
+
+    # Route /aquadmin and legacy PHP admin entrypoints to Laravel while keeping /aquadmin/foto/* static assets accessible
+    RewriteRule ^aquadmin/?$ index.php [L]
+    RewriteRule ^aquadmin/index\.php$ index.php [L]
+    RewriteRule ^aquadmin/(login|assets|pdf)/.*$ index.php [L]
 
     # Redirect Trailing Slashes If Not A Folder...
     RewriteCond %{REQUEST_FILENAME} !-d

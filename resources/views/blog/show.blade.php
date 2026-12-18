@@ -1,6 +1,7 @@
 @extends('layouts.app')
 
 @section('title', $story['title'] . ' — Blog Herbaquatic Indonesia')
+@section('hide_header', 'true')
 
 @section('content')
 <main class="news-detail-page">

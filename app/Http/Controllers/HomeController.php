@@ -550,7 +550,7 @@ class HomeController extends Controller
                         }
                     }
                     if (!empty($dbAbout->foto_about)) {
-                        $aboutData['foto_about'] = asset('aquadmin/foto/' . $dbAbout->foto_about);
+                        $aboutData['foto_about'] = $this->resolvePlantPhoto($dbAbout->foto_about) ?? asset('images/hero_river.png');
                     }
                 }
             }
@@ -755,7 +755,7 @@ class HomeController extends Controller
                 'status_type' => 'success',
                 'region' => 'gulma',
                 'description' => 'Dokumentasi koleksi tanaman gulma Herbaquatic Indonesia beserta data inventarisasi dan foto spesimen.',
-                'image' => file_exists(public_path('aquadmin/foto/gulma/gulma_01.jpeg')) ? asset('aquadmin/foto/gulma/gulma_01.jpeg') : asset('images/hero-slide-1.jpg'),
+                'image' => $this->resolveGulmaPhoto('gulma_01.jpeg') ?? asset('images/hero-slide-1.jpg'),
                 'url' => url('/database?region=gulma'),
                 'db_count' => $countGulma,
                 'db_title' => 'Eksplorasi Database Koleksi Gulma (' . $countGulma . ' Data)',
@@ -769,8 +769,11 @@ class HomeController extends Controller
                 $plantG = DB::table('data_gulma')->orderBy('id_gulma', 'asc')->first();
                 if ($plantG) {
                     $cardGulma['name'] = $plantG->nama_gulma ?: 'Koleksi Gulma';
-                    if (!empty($plantG->foto) && file_exists(public_path('aquadmin/foto/gulma/' . $plantG->foto))) {
-                        $cardGulma['image'] = asset('aquadmin/foto/gulma/' . rawurlencode($plantG->foto)) . '?v=' . filemtime(public_path('aquadmin/foto/gulma/' . $plantG->foto));
+                    if (!empty($plantG->foto)) {
+                        $resolvedGulmaImg = $this->resolveGulmaPhoto($plantG->foto);
+                        if ($resolvedGulmaImg) {
+                            $cardGulma['image'] = $resolvedGulmaImg;
+                        }
                     }
                     $descPlainG = trim(strip_tags($plantG->deskripsi ?? ''));
                     if ($descPlainG !== '') {
@@ -921,10 +924,9 @@ class HomeController extends Controller
                         }
 
                         // Image resolution
-                        $img = asset('images/news_kkp_inovasi.png');
-                        if (!empty($a->foto)) {
-                            $img = asset('aquadmin/foto/' . rawurlencode($a->foto));
-                        }
+                        $img = !empty($a->foto)
+                            ? ($this->resolvePlantPhoto($a->foto) ?? asset('aquadmin/foto/' . rawurlencode($a->foto)))
+                            : asset('images/news_kkp_inovasi.png');
 
                         // Article link
                         $articleLink = route('news.show', $a->id_artikel);
@@ -1010,10 +1012,9 @@ class HomeController extends Controller
         $titleClean = html_entity_decode(strip_tags($article->judul ?? 'Berita Herbaquatic'), ENT_QUOTES | ENT_HTML5, 'UTF-8');
         $titleClean = trim(preg_replace('/\s+/', ' ', str_replace(["\xc2\xa0", '&nbsp;', "\u{00A0}"], ' ', $titleClean)));
 
-        $img = asset('images/news_kkp_inovasi.png');
-        if (!empty($article->foto)) {
-            $img = asset('aquadmin/foto/' . rawurlencode($article->foto));
-        }
+        $img = !empty($article->foto)
+            ? ($this->resolvePlantPhoto($article->foto) ?? asset('aquadmin/foto/' . rawurlencode($article->foto)))
+            : asset('images/news_kkp_inovasi.png');
 
         // Ambil artikel berita lainnya dari database
         $otherNews = DB::table('artikel')
@@ -1035,7 +1036,9 @@ class HomeController extends Controller
                     'id' => $o->id_artikel,
                     'title' => $tClean,
                     'date' => $rawDate,
-                    'image' => !empty($o->foto) ? asset('aquadmin/foto/' . rawurlencode($o->foto)) : asset('images/news_kkp_inovasi.png'),
+                    'image' => !empty($o->foto)
+                        ? ($this->resolvePlantPhoto($o->foto) ?? asset('aquadmin/foto/' . rawurlencode($o->foto)))
+                        : asset('images/news_kkp_inovasi.png'),
                     'link' => route('news.show', $o->id_artikel),
                 ];
             });
@@ -1193,8 +1196,11 @@ class HomeController extends Controller
         $readMinutes = max(1, (int) ceil($wordCount / 180));
 
         $img = asset('images/hero-slide-1.jpg');
-        if (!empty($row->gambar) && file_exists(public_path('aquadmin/foto/' . $row->gambar))) {
-            $img = asset('aquadmin/foto/' . rawurlencode($row->gambar)) . '?v=' . filemtime(public_path('aquadmin/foto/' . $row->gambar));
+        if (!empty($row->gambar)) {
+            $resolvedBlogImg = $this->resolvePlantPhoto($row->gambar);
+            if ($resolvedBlogImg) {
+                $img = $resolvedBlogImg;
+            }
         }
 
         return [
@@ -1254,18 +1260,41 @@ class HomeController extends Controller
             return null;
         }
 
-        $foto = trim($foto);
+        $foto = basename(trim((string) $foto));
 
+        if (file_exists(public_path('uploads/herbaquatic/foto/' . $foto))) {
+            return asset('uploads/herbaquatic/foto/' . rawurlencode($foto));
+        }
         if (file_exists(public_path('aquadmin/foto/' . $foto))) {
-            return asset('aquadmin/foto/' . $foto);
+            return asset('aquadmin/foto/' . rawurlencode($foto));
         }
         if (file_exists(public_path('adex/assets/images/' . $foto))) {
-            return asset('adex/assets/images/' . $foto);
+            return asset('adex/assets/images/' . rawurlencode($foto));
         }
         if (file_exists(public_path('images/' . $foto))) {
-            return asset('images/' . $foto);
+            return asset('images/' . rawurlencode($foto));
         }
 
         return null;
+    }
+
+    private function resolveGulmaPhoto($foto)
+    {
+        if (empty($foto)) {
+            return null;
+        }
+
+        $foto = basename(trim((string) $foto));
+
+        if (file_exists(public_path('uploads/herbaquatic/gulma/' . $foto))) {
+            $path = public_path('uploads/herbaquatic/gulma/' . $foto);
+            return asset('uploads/herbaquatic/gulma/' . rawurlencode($foto)) . '?v=' . filemtime($path);
+        }
+        if (file_exists(public_path('aquadmin/foto/gulma/' . $foto))) {
+            $path = public_path('aquadmin/foto/gulma/' . $foto);
+            return asset('aquadmin/foto/gulma/' . rawurlencode($foto)) . '?v=' . filemtime($path);
+        }
+
+        return $this->resolvePlantPhoto($foto);
     }
 }
