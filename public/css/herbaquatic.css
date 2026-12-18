@@ -2213,6 +2213,8 @@ button {
 }
 
 .news-card {
+  position: relative;
+  cursor: pointer;
   background: #FFFFFF;
   border-radius: var(--radius-xl);
   overflow: hidden;
@@ -2306,9 +2308,34 @@ button {
   transition: var(--transition-smooth);
 }
 
+.news-card-link::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+}
+
+.news-card-link svg {
+  transition: transform 0.2s ease;
+}
+
+.news-card:hover .news-card-link,
 .news-card-link:hover {
   color: var(--color-terracotta);
+}
+
+.news-card:hover .news-card-link svg,
+.news-card-link:hover svg {
   transform: translateX(4px);
+}
+
+.news-card:has(.news-card-link:focus-visible) {
+  outline: 2px solid var(--color-terracotta);
+  outline-offset: 2px;
+}
+
+.news-card-link:focus-visible {
+  outline: none;
 }
 
 /* ==========================================================================
@@ -2364,6 +2391,8 @@ button {
 }
 
 .blog-card {
+  position: relative;
+  cursor: pointer;
   background: var(--color-bg-alt);
   border-radius: var(--radius-xl);
   overflow: hidden;
@@ -2471,9 +2500,26 @@ button {
   transition: gap 0.2s ease, color 0.2s ease;
 }
 
+.blog-card-link::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+}
+
+.blog-card:hover .blog-card-link,
 .blog-card-link:hover {
   gap: 10px;
   color: var(--color-primary-dark);
+}
+
+.blog-card:has(.blog-card-link:focus-visible) {
+  outline: 2px solid var(--color-terracotta);
+  outline-offset: 2px;
+}
+
+.blog-card-link:focus-visible {
+  outline: none;
 }
 
 /* ==========================================================================

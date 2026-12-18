@@ -604,7 +604,7 @@
           <h3 class="news-card-title">{{ $article['title'] }}</h3>
           <p class="news-card-excerpt">{{ $article['excerpt'] }}</p>
 
-          <a href="{{ $article['link'] }}" class="news-card-link open-news-modal-btn" data-news-id="{{ $article['id'] }}">
+          <a href="{{ $article['link'] }}" class="news-card-link">
             <span>Baca Selengkapnya</span>
             <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5">
               <line x1="5" y1="12" x2="19" y2="12" />
@@ -721,47 +721,6 @@
   </div>
 </section>
 
-<!-- ==========================================================================
-     LIGHTBOX MODAL PEMBACA BERITA LENGKAP
-     ========================================================================== -->
-<div id="news-lightbox-modal" class="news-modal-overlay" aria-hidden="true" data-lenis-prevent>
-  <div class="news-modal-backdrop"></div>
-  <div class="news-modal-wrapper">
-    <div class="news-modal-header">
-      <div class="news-modal-meta">
-        <span class="news-modal-badge" id="modalNewsCategory">BERITA RISET</span>
-        <span class="news-modal-date" id="modalNewsDate"></span>
-      </div>
-      <button id="news-modal-close" class="news-modal-close" type="button" aria-label="Tutup jendela berita">
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-          <line x1="18" y1="6" x2="6" y2="18"></line>
-          <line x1="6" y1="6" x2="18" y2="18"></line>
-        </svg>
-      </button>
-    </div>
-    <div class="news-modal-body">
-      <h2 id="modalNewsTitle" class="news-modal-title"></h2>
-      <div class="news-modal-image-wrapper">
-        <img id="modalNewsImage" src="" alt="" class="news-modal-image" onerror="this.src='{{ asset('images/news_kkp_inovasi.png') }}'">
-      </div>
-      <div id="modalNewsContent" class="news-modal-text"></div>
-    </div>
-    <div class="news-modal-footer">
-      <a id="modalNewsPermalink" href="#" class="btn-primary" target="_blank" rel="noopener">
-        <span>Buka di Halaman Penuh</span>
-        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
-          <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6" />
-          <polyline points="15 3 21 3 21 9" />
-          <line x1="10" y1="14" x2="21" y2="3" />
-        </svg>
-      </a>
-      <button type="button" class="btn-secondary" id="modalNewsCloseBtn">
-        <span>Tutup</span>
-      </button>
-    </div>
-  </div>
-</div>
-
 @endsection
 
 @push('scripts')
@@ -860,68 +819,6 @@
       const normalizedRegion = regionParam.toLowerCase() === 'komersial' ? 'dunia' : regionParam.toLowerCase();
       selectRegion(normalizedRegion);
     }
-
-    // ========================================================================
-    // LOGIKA MODAL LIGHTBOX BERITA TERKINI DARI DATABASE
-    // ========================================================================
-    const newsArticles = @json($news);
-    const newsModal = document.getElementById('news-lightbox-modal');
-    const modalNewsTitle = document.getElementById('modalNewsTitle');
-    const modalNewsDate = document.getElementById('modalNewsDate');
-    const modalNewsCategory = document.getElementById('modalNewsCategory');
-    const modalNewsImage = document.getElementById('modalNewsImage');
-    const modalNewsContent = document.getElementById('modalNewsContent');
-    const modalNewsPermalink = document.getElementById('modalNewsPermalink');
-    const newsCloseBtn = document.getElementById('news-modal-close');
-    const newsCloseSecondaryBtn = document.getElementById('modalNewsCloseBtn');
-    const newsBackdrop = document.querySelector('.news-modal-backdrop');
-
-    function openNewsModal(newsId) {
-      const article = newsArticles.find(n => String(n.id) === String(newsId));
-      if (!article || !newsModal) return;
-
-      modalNewsTitle.textContent = article.title;
-      modalNewsDate.textContent = article.full_date || article.tag;
-      modalNewsCategory.textContent = article.category || 'BERITA RISET';
-      modalNewsImage.src = article.image;
-      modalNewsImage.alt = article.title;
-      modalNewsContent.innerHTML = article.content || ('<p>' + article.excerpt + '</p>');
-      modalNewsPermalink.href = article.link;
-
-      newsModal.classList.add('active');
-      newsModal.setAttribute('aria-hidden', 'false');
-      document.body.style.overflow = 'hidden';
-      if (window.herbaquaticLenis) window.herbaquaticLenis.stop();
-    }
-
-    function closeNewsModal() {
-      if (!newsModal) return;
-      newsModal.classList.remove('active');
-      newsModal.setAttribute('aria-hidden', 'true');
-      document.body.style.overflow = '';
-      if (window.herbaquaticLenis) window.herbaquaticLenis.start();
-    }
-
-    document.querySelectorAll('.open-news-modal-btn').forEach(btn => {
-      btn.addEventListener('click', function(e) {
-        // Klik kiri normal tanpa shortcut buka di tab baru
-        if (e.button === 0 && !e.ctrlKey && !e.metaKey && !e.shiftKey) {
-          e.preventDefault();
-          const newsId = this.getAttribute('data-news-id');
-          openNewsModal(newsId);
-        }
-      });
-    });
-
-    if (newsCloseBtn) newsCloseBtn.addEventListener('click', closeNewsModal);
-    if (newsCloseSecondaryBtn) newsCloseSecondaryBtn.addEventListener('click', closeNewsModal);
-    if (newsBackdrop) newsBackdrop.addEventListener('click', closeNewsModal);
-
-    document.addEventListener('keydown', function(e) {
-      if (e.key === 'Escape' && newsModal && newsModal.classList.contains('active')) {
-        closeNewsModal();
-      }
-    });
 
     // ========================================================================
     // HERO DYNAMIC CARD SLIDER (hero-slide-1.jpg, laut.jpg, laut2.jpg)
